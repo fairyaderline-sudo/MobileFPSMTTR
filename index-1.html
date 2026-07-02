@@ -1,0 +1,291 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+<title>Display Analyzer</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&display=swap" rel="stylesheet"/>
+<style>
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{background:#f2f2f2;font-family:'Inter',sans-serif}
+  @keyframes fadeIn{from{opacity:0;transform:translateY(-10px)}to{opacity:1;transform:translateY(0)}}
+  @keyframes floatA{0%,100%{transform:translateY(0) rotate(-8deg)}50%{transform:translateY(-8px) rotate(-8deg)}}
+  @keyframes floatB{0%,100%{transform:translateY(0) rotate(12deg)}50%{transform:translateY(-6px) rotate(12deg)}}
+  @keyframes floatC{0%,100%{transform:translateY(0) rotate(-4deg)}50%{transform:translateY(-10px) rotate(-4deg)}}
+  @keyframes floatD{0%,100%{transform:translateY(0) rotate(6deg)}50%{transform:translateY(-7px) rotate(6deg)}}
+  @keyframes floatE{0%,100%{transform:translateY(0) rotate(-12deg)}50%{transform:translateY(-5px) rotate(-12deg)}}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useRef, useEffect, useCallback } = React;
+
+const STANDARDS = [24,30,48,60,90,120,144,165,240];
+const nearest = hz => STANDARDS.reduce((a,b)=>Math.abs(b-hz)<Math.abs(a-hz)?b:a);
+const jankLabel = p => p<15?"Smooth":p<35?"Minor Jank":p<60?"Noticeable":"Heavy Lag";
+const jankBg = p => p>60?"#ef4444":p>30?"#f59e0b":"#22c55e";
+const ratingColor = r => r==="Excellent"?{bg:"#d1fae5",txt:"#065f46"}:r==="Good"?{bg:"#dbeafe",txt:"#1e40af"}:r==="Noticeable"?{bg:"#fef3c7",txt:"#92400e"}:{bg:"#fee2e2",txt:"#991b1b"};
+const touchRating = ms => ms<50?"Excellent":ms<100?"Good":ms<200?"Noticeable":"High Latency";
+
+function Sparkline({frames,refresh}) {
+  const ref = useRef(null);
+  useEffect(()=>{
+    const c=ref.current; if(!c) return;
+    const ctx=c.getContext("2d"),W=c.width,H=c.height;
+    ctx.clearRect(0,0,W,H);
+    if(frames.length<2) return;
+    const max=Math.max(refresh||60,...frames)*1.1;
+    if(refresh){
+      const gy=H-(refresh/max)*H;
+      ctx.beginPath();ctx.strokeStyle="rgba(255,255,255,0.12)";ctx.lineWidth=1;
+      ctx.setLineDash([4,6]);ctx.moveTo(0,gy);ctx.lineTo(W,gy);ctx.stroke();ctx.setLineDash([]);
+    }
+    const g=ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,"rgba(255,255,255,0.22)");g.addColorStop(1,"rgba(255,255,255,0)");
+    ctx.beginPath();
+    frames.forEach((f,i)=>{const x=(i/(frames.length-1))*W,y=H-(f/max)*H;i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);});
+    ctx.lineTo(W,H);ctx.lineTo(0,H);ctx.closePath();ctx.fillStyle=g;ctx.fill();
+    ctx.beginPath();
+    frames.forEach((f,i)=>{const x=(i/(frames.length-1))*W,y=H-(f/max)*H;i===0?ctx.moveTo(x,y):ctx.lineTo(x,y);});
+    ctx.strokeStyle="rgba(255,255,255,0.8)";ctx.lineWidth=2;ctx.lineJoin="round";ctx.stroke();
+  },[frames,refresh]);
+  return <canvas ref={ref} width={800} height={112} style={{width:"100%",height:56,display:"block",borderRadius:8}}/>;
+}
+
+function App() {
+  const [running,setRunning]=useState(false);
+  const [fps,setFps]=useState(null);
+  const [avg,setAvg]=useState(null);
+  const [min,setMin]=useState(null);
+  const [ft,setFt]=useState(null);
+  const [jank,setJank]=useState(null);
+  const [refresh,setRefresh]=useState(null);
+  const [frames,setFrames]=useState([]);
+  const [touchMs,setTouchMs]=useState(null);
+  const [touchFlash,setTouchFlash]=useState(false);
+  const [lastResult,setLastResult]=useState(null);
+
+  const fRef=useRef([]),ltRef=useRef(null),rafRef=useRef(null);
+  const runRef=useRef(false),refRef=useRef(null),tsRef=useRef(null);
+
+  const detectRefresh=useCallback(()=>{
+    const s=[];let p=null,c=0;
+    function t(now){
+      if(p!==null){const d=now-p;if(d>0&&d<100)s.push(1000/d);}
+      p=now;c++;
+      if(c<60){requestAnimationFrame(t);return;}
+      s.sort((a,b)=>a-b);const med=s[Math.floor(s.length/2)];
+      const hz=nearest(med);refRef.current=hz;setRefresh(hz);
+    }
+    requestAnimationFrame(t);
+  },[]);
+
+  const loop=useCallback((now)=>{
+    if(!runRef.current) return;
+    if(ltRef.current!==null){
+      const d=now-ltRef.current;
+      if(d>0){
+        const f=1000/d;fRef.current.push(f);
+        if(fRef.current.length>120) fRef.current.shift();
+        const arr=fRef.current;
+        const a=arr.reduce((x,y)=>x+y,0)/arr.length;
+        const mn=Math.min(...arr);
+        const tgt=refRef.current?1000/refRef.current:16.67;
+        const j=Math.min(100,(arr.filter(x=>1000/x>tgt*1.5).length/arr.length)*100*3);
+        setFps(Math.round(f));setFt(d.toFixed(1));
+        setAvg(Math.round(a));setMin(Math.round(mn));
+        setJank(j);setFrames([...arr]);
+      }
+    }
+    ltRef.current=now;rafRef.current=requestAnimationFrame(loop);
+  },[]);
+
+  const saveResult=()=>{
+    const arr=fRef.current;if(!arr.length) return;
+    const a=Math.round(arr.reduce((x,y)=>x+y,0)/arr.length);
+    const tgt=refRef.current?1000/refRef.current:16.67;
+    const p=Math.min(100,(arr.filter(x=>1000/x>tgt*1.5).length/arr.length)*100*3);
+    const t=new Date().toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"});
+    setLastResult({pct:p,label:jankLabel(p),avg:a,time:t});
+  };
+
+  const start=()=>{runRef.current=true;ltRef.current=null;setRunning(true);if(!refRef.current)detectRefresh();rafRef.current=requestAnimationFrame(loop);};
+  const pause=()=>{runRef.current=false;cancelAnimationFrame(rafRef.current);setRunning(false);saveResult();};
+  const reset=()=>{
+    runRef.current=false;cancelAnimationFrame(rafRef.current);fRef.current=[];ltRef.current=null;
+    setRunning(false);setFps(null);setAvg(null);setMin(null);setFt(null);setJank(null);
+    setFrames([]);setLastResult(null);setRefresh(null);refRef.current=null;setTouchMs(null);
+  };
+
+  const recordTouch=ms=>{setTouchMs(ms);setTouchFlash(true);setTimeout(()=>setTouchFlash(false),700);};
+  const onTD=e=>{tsRef.current=performance.now();e.preventDefault();};
+  const onTE=e=>{if(!tsRef.current)return;recordTouch(performance.now()-tsRef.current);tsRef.current=null;e.preventDefault();};
+  const onMD=()=>{tsRef.current=performance.now();};
+  const onMU=()=>{if(!tsRef.current)return;recordTouch(performance.now()-tsRef.current);tsRef.current=null;};
+
+  const fpsColor=fps==null?"#fff":fps<30?"#ef4444":fps<50?"#f59e0b":"#fff";
+  const avgSub=avg==null?"Waiting…":avg>=55?"Smooth":avg>=30?"Moderate":"Choppy";
+  const minSub=min==null?"Worst frame":min>=50?"Excellent":min>=30?"Acceptable":"Drops";
+  const tr=touchMs?touchRating(touchMs):null;
+  const rc=tr?ratingColor(tr):null;
+
+  const card=(dark,label,val,unit,sub,i)=>(
+    <div key={i} style={{background:dark?"#1c1c1e":"#fff",borderRadius:20,padding:"20px 18px 16px",border:dark?"none":"1px solid #e5e5e5"}}>
+      <div style={{fontSize:"0.65rem",fontWeight:600,letterSpacing:"0.1em",textTransform:"uppercase",color:dark?"#555":"#8a8a8e",marginBottom:8}}>{label}</div>
+      <div style={{fontSize:"2rem",fontWeight:800,color:dark?"#fff":"#111",lineHeight:1,letterSpacing:"-0.03em"}}>
+        {val??"--"}<span style={{fontSize:"0.7rem",fontWeight:500,color:"#8a8a8e",marginLeft:2}}>{unit}</span>
+      </div>
+      <div style={{fontSize:"0.72rem",color:"#aeaeb2",marginTop:6}}>{sub}</div>
+    </div>
+  );
+
+  const sectionLabel = txt => (
+    <div style={{fontSize:"0.68rem",fontWeight:600,letterSpacing:"0.1em",textTransform:"uppercase",color:"#8a8a8e",padding:"0 4px",marginBottom:-4}}>{txt}</div>
+  );
+
+  const stickers = [
+    {emoji:"🐯",top:0,left:4,anim:"floatA 4s ease-in-out infinite",border:"#ef4444",size:72},
+    {emoji:"🐈",top:8,right:8,anim:"floatB 5s ease-in-out infinite 0.5s",border:"#a855f7",size:64},
+    {emoji:"⭐",top:90,left:20,anim:"floatC 4.5s ease-in-out infinite 1s",border:"#22d3ee",size:54},
+    {emoji:"🦊",top:70,left:"38%",anim:"floatD 3.8s ease-in-out infinite 0.3s",border:"#f97316",size:70},
+    {emoji:"🐇",top:100,right:12,anim:"floatE 5.2s ease-in-out infinite 0.8s",border:"#4ade80",size:56},
+    {emoji:"🦈",bottom:0,left:"55%",anim:"floatA 4.2s ease-in-out infinite 1.4s",border:"#38bdf8",size:52},
+  ];
+
+  return (
+    <div style={{background:"#f2f2f2",minHeight:"100vh",display:"flex",flexDirection:"column",alignItems:"center",paddingBottom:64}}>
+
+      {/* HERO */}
+      <div style={{width:"100%",maxWidth:480,background:"#1c1c1e",padding:"28px 24px 36px",display:"flex",flexDirection:"column",alignItems:"flex-start",overflow:"hidden",position:"relative"}}>
+
+        {/* Stickers */}
+        <div style={{position:"relative",width:"100%",height:200,marginBottom:12}}>
+          {stickers.map((s,i)=>(
+            <div key={i} style={{position:"absolute",top:s.top,bottom:s.bottom,left:s.left,right:s.right,animation:s.anim,filter:"drop-shadow(0 4px 16px rgba(0,0,0,0.5))"}}>
+              <div style={{fontSize:s.size,lineHeight:1,position:"relative"}}>
+                {s.emoji}
+                <div style={{position:"absolute",inset:-4,borderRadius:"50%",boxShadow:`0 0 0 4px ${s.border}`,pointerEvents:"none"}}/>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <div style={{fontSize:"0.72rem",fontWeight:600,letterSpacing:"0.12em",textTransform:"uppercase",color:"#555",marginBottom:10}}>Performance Monitor</div>
+        <h1 style={{fontSize:"clamp(2rem,9vw,2.8rem)",fontWeight:900,color:"#fff",letterSpacing:"-0.03em",lineHeight:1.1,marginBottom:12}}>Display<br/>Analyzer</h1>
+        <p style={{fontSize:"0.85rem",color:"#666",lineHeight:1.6,maxWidth:300}}>Measure your screen's FPS, refresh rate, frame lag, and touch response in real time.</p>
+      </div>
+
+      {/* BODY */}
+      <div style={{width:"100%",maxWidth:480,padding:"24px 16px 0",display:"flex",flexDirection:"column",gap:14}}>
+
+        {sectionLabel("Live Reading")}
+        <div style={{background:"#1c1c1e",borderRadius:28,padding:"28px 24px 22px"}}>
+          <div style={{fontSize:"0.72rem",fontWeight:600,letterSpacing:"0.08em",textTransform:"uppercase",color:"#555",marginBottom:4}}>Frames per Second</div>
+          <div style={{display:"flex",alignItems:"baseline",gap:6}}>
+            <span style={{fontSize:"clamp(4rem,20vw,6rem)",fontWeight:900,lineHeight:1,letterSpacing:"-0.04em",color:fpsColor,transition:"color 0.3s"}}>{fps??"--"}</span>
+            <span style={{fontSize:"1.1rem",fontWeight:500,color:"#555"}}>fps</span>
+          </div>
+          <div style={{marginTop:16}}><Sparkline frames={frames} refresh={refresh}/></div>
+        </div>
+
+        {sectionLabel("Statistics")}
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10}}>
+          {card(false,"Avg FPS",avg,"fps",avgSub,0)}
+          {card(true,"Min FPS",min,"fps",minSub,1)}
+          {card(true,"Refresh",refresh,"Hz","Hardware",2)}
+          {card(false,"Frame Time",ft,"ms","Per frame",3)}
+        </div>
+
+        <div style={{background:"#fff",borderRadius:20,padding:"20px 18px",border:"1px solid #e5e5e5"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"baseline",marginBottom:14}}>
+            <div style={{fontSize:"0.65rem",fontWeight:600,letterSpacing:"0.1em",textTransform:"uppercase",color:"#8a8a8e"}}>Jank Score</div>
+            <div style={{fontSize:"1.4rem",fontWeight:800,color:"#111",letterSpacing:"-0.02em"}}>{jank!=null?jank.toFixed(1)+"%":"--"}</div>
+          </div>
+          <div style={{height:6,background:"#e5e5e5",borderRadius:99,overflow:"hidden",marginBottom:10}}>
+            <div style={{height:"100%",borderRadius:99,width:`${Math.min(100,jank??0)}%`,background:jankBg(jank??0),transition:"width 0.3s,background 0.3s"}}/>
+          </div>
+          <div style={{fontSize:"0.78rem",color:"#8a8a8e"}}>{jank!=null?jankLabel(jank):"Smooth"}</div>
+        </div>
+
+        {lastResult&&(
+          <div style={{display:"flex",flexDirection:"column",gap:8,animation:"fadeIn 0.35s ease"}}>
+            {sectionLabel("Last Result")}
+            <div style={{background:"#1c1c1e",borderRadius:20,padding:"16px 18px"}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:10}}>
+                <span style={{fontSize:"0.65rem",fontWeight:600,letterSpacing:"0.1em",textTransform:"uppercase",color:"#555"}}>Jank Score</span>
+                <span style={{fontSize:"1.3rem",fontWeight:800,color:jankBg(lastResult.pct),letterSpacing:"-0.02em"}}>{lastResult.pct.toFixed(1)}%</span>
+              </div>
+              <div style={{height:4,background:"rgba(255,255,255,0.1)",borderRadius:99,overflow:"hidden",marginBottom:8}}>
+                <div style={{height:"100%",borderRadius:99,width:`${Math.min(100,lastResult.pct*3)}%`,background:jankBg(lastResult.pct)}}/>
+              </div>
+              <div style={{display:"flex",justifyContent:"space-between",fontSize:"0.72rem",color:"#555"}}>
+                <span>{lastResult.label}</span>
+                <span>Avg {lastResult.avg}fps · {lastResult.time}</span>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {sectionLabel("Input Test")}
+        <div style={{background:"#fff",borderRadius:20,padding:"20px 18px",border:"1px solid #e5e5e5"}}>
+          <div style={{fontSize:"0.65rem",fontWeight:600,letterSpacing:"0.1em",textTransform:"uppercase",color:"#8a8a8e",marginBottom:12}}>Touch Response Latency</div>
+          <div onTouchStart={onTD} onTouchEnd={onTE} onMouseDown={onMD} onMouseUp={onMU}
+            style={{width:"100%",height:72,borderRadius:14,background:touchFlash?"#1c1c1e":"#f2f2f2",border:`1.5px dashed ${touchFlash?"#1c1c1e":"#e5e5e5"}`,display:"flex",alignItems:"center",justifyContent:"center",fontSize:"0.78rem",fontWeight:600,letterSpacing:"0.08em",textTransform:"uppercase",color:touchFlash?"#fff":"#8a8a8e",cursor:"pointer",userSelect:"none",WebkitTapHighlightColor:"transparent",transition:"all 0.1s"}}>
+            {touchFlash&&touchMs?`${touchMs.toFixed(1)} ms`:"Tap here to test"}
+          </div>
+          {touchMs?(
+            <div style={{marginTop:16,display:"flex",flexDirection:"column",alignItems:"center",gap:8}}>
+              <div style={{fontSize:"2.6rem",fontWeight:900,letterSpacing:"-0.04em",color:"#111",lineHeight:1}}>
+                {touchMs.toFixed(1)}<span style={{fontSize:"1rem",fontWeight:500,color:"#8a8a8e",marginLeft:3}}>ms</span>
+              </div>
+              <div style={{display:"inline-block",padding:"6px 18px",borderRadius:99,fontSize:"0.8rem",fontWeight:700,letterSpacing:"0.06em",textTransform:"uppercase",background:rc?.bg,color:rc?.txt}}>{tr}</div>
+            </div>
+          ):(
+            <div style={{marginTop:12,fontSize:"0.78rem",color:"#aeaeb2",textAlign:"center"}}>Response time appears after tap</div>
+          )}
+        </div>
+
+        <div style={{display:"flex",gap:10}}>
+          <button onClick={running?pause:start} style={{flex:1,padding:16,borderRadius:99,border:"none",background:"#1c1c1e",color:"#fff",fontFamily:"inherit",fontSize:"0.85rem",fontWeight:700,cursor:"pointer"}}>{running?"Pause":"Start"}</button>
+          <button onClick={reset} style={{flex:1,padding:16,borderRadius:99,border:"none",background:"#e5e5e5",color:"#111",fontFamily:"inherit",fontSize:"0.85rem",fontWeight:700,cursor:"pointer"}}>Reset</button>
+        </div>
+
+        <div style={{background:"#fff",border:"1px solid #e5e5e5",borderRadius:99,padding:"10px 18px",display:"flex",alignItems:"center",gap:8,fontSize:"0.78rem",color:"#8a8a8e"}}>
+          <div style={{width:6,height:6,borderRadius:"50%",background:running?"#1c1c1e":"#aeaeb2",flexShrink:0,transition:"background 0.3s"}}/>
+          <span>{running?"Measuring — scroll to stress the display":fps!=null?"Paused — press Start to resume":"Press Start to begin measuring"}</span>
+        </div>
+
+        <div style={{padding:"8px 4px 0"}}>
+          <div style={{fontSize:"1.4rem",fontWeight:800,color:"#111",letterSpacing:"-0.02em",marginBottom:16}}>How It Works</div>
+          {[
+            ["Live FPS","Frames/sec","Uses requestAnimationFrame to count frames per second. Higher is smoother — 60fps is standard, 90–120fps is excellent on high-refresh displays."],
+            ["Refresh Rate","Hardware","Auto-detected by sampling frame intervals for ~1 second, then snapped to the nearest standard rate (60, 90, 120, 144Hz etc)."],
+            ["Avg & Min FPS","Stability","Average gives overall smoothness. Min reveals worst drops. A big gap between the two means inconsistent performance under load."],
+            ["Frame Time","Budget","How long each frame takes in ms. At 60fps the budget is 16.7ms. At 120fps it's 8.3ms. Spikes above budget cause lag."],
+            ["Jank Score","Lag","% of frames missing their budget by more than 50%. Low jank = fluid. High jank = visible stutter when CPU/GPU is overloaded."],
+            ["Touch Latency","Input","Time between finger touch and browser event. Under 50ms feels instant. Over 150ms feels sluggish."],
+            ["Accurate Results","Tips","Start, then scroll or interact for 10-15 seconds. Longer runs = more reliable averages."],
+          ].map(([title,badge,body],i)=>(
+            <div key={i} style={{background:"#fff",borderRadius:20,border:"1px solid #e5e5e5",padding:"18px 18px 16px",marginBottom:10}}>
+              <div style={{fontSize:"0.8rem",fontWeight:700,color:"#111",marginBottom:6,display:"flex",alignItems:"center",gap:8}}>
+                {title}
+                <span style={{background:"#f2f2f2",borderRadius:6,padding:"2px 8px",fontSize:"0.62rem",fontWeight:600,letterSpacing:"0.08em",textTransform:"uppercase",color:"#8a8a8e"}}>{badge}</span>
+              </div>
+              <div style={{fontSize:"0.82rem",color:"#8a8a8e",lineHeight:1.65}}>{body}</div>
+            </div>
+          ))}
+        </div>
+
+      </div>
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
